@@ -10,9 +10,29 @@
   <header>
     <h1>SEPTA Live Regional Rail Tracker</h1>
     <div id="status">Loading live positions&hellip;</div>
+    <nav id="tabs">
+      <button id="tab-live" class="active" type="button">Live map</button>
+      <button id="tab-history" type="button">Delay history</button>
+    </nav>
   </header>
 
-  <main>
+  <section id="history" hidden>
+    <p id="history-summary">Loading&hellip;</p>
+
+    <h2>Average delay by hour of day</h2>
+    <p class="hint">Philadelphia time. Taller bars mean later trains.</p>
+    <div id="hour-chart" role="img" aria-label="Average delay by hour of day"></div>
+
+    <h2>Lines ranked by average delay</h2>
+    <table id="line-table">
+      <thead>
+        <tr><th>Line</th><th>Readings</th><th>Avg delay</th><th>Worst</th><th>On time</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <main id="live">
     <div id="map"></div>
     <aside id="sidebar">
       <h2>Trains <span id="train-count"></span></h2>

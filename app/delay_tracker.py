@@ -11,15 +11,24 @@ this project is the aggregation logic, not the storage engine.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from app.septa_client import TrainPosition
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "delays.db"
+LOCAL_TZ = ZoneInfo("America/New_York")
+
+
+def get_db_path() -> Path:
+    """DATABASE_PATH lets a deployment point at a persistent volume."""
+    return Path(os.environ.get("DATABASE_PATH", DEFAULT_DB_PATH))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS train_snapshots (
@@ -54,15 +63,15 @@ def _connect(db_path: Path):
         conn.close()
 
 
-def init_db(db_path: Path = DEFAULT_DB_PATH) -> None:
-    with _connect(db_path) as conn:
+def init_db(db_path: Path | None = None) -> None:
+    with _connect(db_path or get_db_path()) as conn:
         conn.executescript(SCHEMA)
         conn.commit()
 
 
 def record_snapshot(
     positions: list[TrainPosition],
-    db_path: Path = DEFAULT_DB_PATH,
+    db_path: Path | None = None,
     captured_at: datetime | None = None,
 ) -> int:
     """
@@ -77,7 +86,7 @@ def record_snapshot(
 
     valid_positions = [p for p in positions if p.has_delay_data]
 
-    with _connect(db_path) as conn:
+    with _connect(db_path or get_db_path()) as conn:
         conn.executemany(
             """
             INSERT INTO train_snapshots
@@ -93,9 +102,9 @@ def record_snapshot(
         return len(valid_positions)
 
 
-def delay_stats_by_line(db_path: Path = DEFAULT_DB_PATH) -> list[LineDelayStats]:
+def delay_stats_by_line(db_path: Path | None = None) -> list[LineDelayStats]:
     """Aggregate all recorded snapshots into per-line delay statistics."""
-    with _connect(db_path) as conn:
+    with _connect(db_path or get_db_path()) as conn:
         rows = conn.execute(
             """
             SELECT
@@ -123,3 +132,79 @@ def delay_stats_by_line(db_path: Path = DEFAULT_DB_PATH) -> list[LineDelayStats]
             )
         )
     return stats
+
+
+@dataclass(frozen=True)
+class HourDelayStats:
+    hour: int  # 0-23, Philadelphia local time
+    sample_count: int
+    average_late_minutes: float
+    on_time_rate: float
+
+
+@dataclass(frozen=True)
+class HistorySummary:
+    sample_count: int
+    first_captured_at: str | None
+    last_captured_at: str | None
+
+
+def delay_stats_by_hour(db_path: Path | None = None) -> list[HourDelayStats]:
+    """
+    Average delay by hour of day in Philadelphia local time.
+
+    SQL groups readings into UTC hour buckets (cheap, bounded by retention);
+    the buckets are then mapped to local hours in Python so daylight saving
+    time is handled by zoneinfo instead of by hand.
+    """
+    with _connect(db_path or get_db_path()) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                substr(captured_at, 1, 13) AS utc_hour,
+                COUNT(*),
+                SUM(late_minutes),
+                SUM(CASE WHEN late_minutes <= 0 THEN 1 ELSE 0 END)
+            FROM train_snapshots
+            GROUP BY utc_hour
+            """
+        ).fetchall()
+
+    totals = defaultdict(lambda: [0, 0, 0])  # count, late_sum, on_time
+    for utc_hour, count, late_sum, on_time in rows:
+        bucket = datetime.fromisoformat(utc_hour + ":00:00").replace(tzinfo=timezone.utc)
+        local_hour = bucket.astimezone(LOCAL_TZ).hour
+        totals[local_hour][0] += count
+        totals[local_hour][1] += late_sum or 0
+        totals[local_hour][2] += on_time or 0
+
+    return [
+        HourDelayStats(
+            hour=hour,
+            sample_count=count,
+            average_late_minutes=round(late_sum / count, 2),
+            on_time_rate=round(on_time / count, 3),
+        )
+        for hour, (count, late_sum, on_time) in sorted(totals.items())
+    ]
+
+
+def history_summary(db_path: Path | None = None) -> HistorySummary:
+    with _connect(db_path or get_db_path()) as conn:
+        count, first, last = conn.execute(
+            "SELECT COUNT(*), MIN(captured_at), MAX(captured_at) FROM train_snapshots"
+        ).fetchone()
+    return HistorySummary(sample_count=count, first_captured_at=first, last_captured_at=last)
+
+
+def prune_old_snapshots(
+    retention_days: int,
+    db_path: Path | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Delete readings older than retention_days so the database stays bounded."""
+    cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=retention_days)).isoformat()
+    with _connect(db_path or get_db_path()) as conn:
+        cursor = conn.execute("DELETE FROM train_snapshots WHERE captured_at < ?", (cutoff,))
+        conn.commit()
+        return cursor.rowcount

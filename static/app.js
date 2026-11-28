@@ -105,3 +105,100 @@ async function refresh() {
 
 refresh();
 setInterval(refresh, REFRESH_INTERVAL_MS);
+
+
+// ---- Delay history view -------------------------------------------------
+
+const liveEl = document.getElementById("live");
+const historyEl = document.getElementById("history");
+const tabLive = document.getElementById("tab-live");
+const tabHistory = document.getElementById("tab-history");
+
+function showTab(name) {
+  const history = name === "history";
+  liveEl.hidden = history;
+  historyEl.hidden = !history;
+  tabLive.classList.toggle("active", !history);
+  tabHistory.classList.toggle("active", history);
+  if (history) {
+    loadHistory();
+  } else {
+    map.invalidateSize();
+  }
+}
+
+tabLive.addEventListener("click", () => showTab("live"));
+tabHistory.addEventListener("click", () => showTab("history"));
+
+function hourLabel(hour) {
+  const suffix = hour < 12 ? "a" : "p";
+  return `${hour % 12 === 0 ? 12 : hour % 12}${suffix}`;
+}
+
+function renderHourChart(hours) {
+  const chart = document.getElementById("hour-chart");
+  chart.innerHTML = "";
+  const max = Math.max(1, ...hours.map((h) => h.average_late_minutes));
+
+  hours.forEach((h) => {
+    const col = document.createElement("div");
+    col.className = "bar-col";
+    col.title = `${hourLabel(h.hour)}: ${h.average_late_minutes} min average, ` +
+      `${Math.round(h.on_time_rate * 100)}% on time (${h.sample_count} readings)`;
+
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    bar.style.height = `${Math.max(2, (h.average_late_minutes / max) * 100)}%`;
+
+    const label = document.createElement("span");
+    label.textContent = hourLabel(h.hour);
+
+    col.appendChild(bar);
+    col.appendChild(label);
+    chart.appendChild(col);
+  });
+}
+
+function renderLineTable(lines) {
+  const body = document.querySelector("#line-table tbody");
+  body.innerHTML = "";
+  lines.forEach((l) => {
+    const row = document.createElement("tr");
+    [
+      l.line,
+      l.sample_count,
+      `${l.average_late_minutes} min`,
+      `${l.max_late_minutes} min`,
+      `${Math.round(l.on_time_rate * 100)}%`,
+    ].forEach((value) => {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.appendChild(cell);
+    });
+    body.appendChild(row);
+  });
+}
+
+async function loadHistory() {
+  const summary = document.getElementById("history-summary");
+  try {
+    const [hist, hours, lines] = await Promise.all([
+      fetch("/api/history").then((r) => r.json()),
+      fetch("/api/delays/by-hour").then((r) => r.json()),
+      fetch("/api/delays/by-line").then((r) => r.json()),
+    ]);
+
+    if (hist.sample_count === 0) {
+      summary.textContent =
+        "No history yet. Readings are recorded every few minutes, so check back shortly.";
+    } else {
+      const since = new Date(hist.first_captured_at).toLocaleString();
+      summary.textContent =
+        `${hist.sample_count.toLocaleString()} train readings collected since ${since}.`;
+    }
+    renderHourChart(hours);
+    renderLineTable(lines);
+  } catch (err) {
+    summary.textContent = `Could not load history: ${err.message}`;
+  }
+}
