@@ -14,8 +14,10 @@ COPY app app
 COPY templates templates
 COPY static static
 
-RUN useradd --create-home appuser && mkdir -p /data && chown appuser /data
-USER appuser
+COPY entrypoint.sh /entrypoint.sh
+RUN useradd --create-home appuser && mkdir -p /data && chown appuser /data \
+    && chmod +x /entrypoint.sh
+# Starts as root only long enough to fix volume ownership, then runs as appuser.
 
 # Keep history across restarts by mounting a volume here.
 VOLUME /data
@@ -24,5 +26,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD python -c "import os,urllib.request;urllib.request.urlopen('http://localhost:%s/healthz' % os.environ['PORT'])" || exit 1
 
-# One worker on purpose: the background poller must run exactly once.
-CMD ["sh", "-c", "exec gunicorn --workers 1 --threads 4 --bind 0.0.0.0:${PORT} app.main:app"]
+# entrypoint.sh runs gunicorn with ONE worker on purpose: the background poller
+# must run exactly once.
+CMD ["/entrypoint.sh"]

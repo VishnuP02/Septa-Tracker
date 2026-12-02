@@ -13,23 +13,60 @@
     <nav id="tabs">
       <button id="tab-live" class="active" type="button">Live map</button>
       <button id="tab-history" type="button">Delay history</button>
+      <button id="tab-plan" type="button">Plan a trip</button>
+      <button id="tab-alerts" type="button">Alerts</button>
     </nav>
   </header>
 
-  <section id="history" hidden>
+  <section id="history" class="panel" hidden>
     <p id="history-summary">Loading&hellip;</p>
 
-    <h2>Average delay by hour of day</h2>
-    <p class="hint">Philadelphia time. Taller bars mean later trains.</p>
-    <div id="hour-chart" role="img" aria-label="Average delay by hour of day"></div>
+    <h2>Average finishing delay by hour</h2>
+    <p class="hint">
+      Philadelphia time, by the hour each trip started. Taller bars mean later trains.
+      A trip's finishing delay is the last delay reported before it left the feed.
+    </p>
+    <div id="hour-chart" role="img" aria-label="Average finishing delay by hour of day"></div>
 
-    <h2>Lines ranked by average delay</h2>
+    <h2>Lines ranked by reliability</h2>
+    <p class="hint">
+      Counts finished trips only. On time means finishing under 6 minutes late.
+      Severe means 15 minutes or more.
+    </p>
     <table id="line-table">
       <thead>
-        <tr><th>Line</th><th>Readings</th><th>Avg delay</th><th>Worst</th><th>On time</th></tr>
+        <tr>
+          <th>Line</th><th>Trips</th><th>Avg delay</th><th>Worst</th>
+          <th>On time</th><th>Severe</th>
+        </tr>
       </thead>
       <tbody></tbody>
     </table>
+  </section>
+
+  <section id="plan" class="panel" hidden>
+    <h2>Should I catch this train?</h2>
+    <p class="hint">
+      Pick a line and when the train starts its trip. You'll see how often trips like that
+      have finished late, based on the history this tracker has collected.
+    </p>
+    <form id="plan-form">
+      <label>Line <select id="plan-line" required></select></label>
+      <label>Days
+        <select id="plan-day">
+          <option value="weekday">Weekdays</option>
+          <option value="weekend">Weekends</option>
+        </select>
+      </label>
+      <label>Trip starts around <select id="plan-hour"></select></label>
+      <button type="submit">Check</button>
+    </form>
+    <div id="plan-result" aria-live="polite"></div>
+  </section>
+
+  <section id="alerts" class="panel" hidden>
+    <h2>Delay alerts</h2>
+    <div id="alerts-body">Loading&hellip;</div>
   </section>
 
   <main id="live">

@@ -55,13 +55,13 @@ main {
   border-color: #2563eb;
 }
 
-#history {
+.panel {
   max-width: 900px;
   margin: 0 auto;
   padding: 1.25rem 1.5rem 3rem;
 }
 
-#history h2 {
+.panel h2 {
   font-size: 1.05rem;
   margin: 1.75rem 0 0.25rem;
 }
@@ -165,4 +165,61 @@ main {
 .severity-unknown {
   border-left-color: #757575 !important;
   opacity: 0.7;
+}
+
+#plan-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: flex-end;
+  margin: 1rem 0;
+}
+
+#plan-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  color: #9aa5b1;
+}
+
+#plan-form select,
+#plan-form button {
+  font-size: 0.95rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid #262b33;
+  background: #1c2027;
+  color: #e6e6e6;
+}
+
+#plan-form button {
+  background: #2563eb;
+  border-color: #2563eb;
+  cursor: pointer;
+}
+
+#plan-result {
+  line-height: 1.55;
+  padding: 1rem;
+  background: #14171c;
+  border: 1px solid #262b33;
+  border-radius: 8px;
+}
+
+#plan-result:empty {
+  display: none;
+}
+
+#alert-list {
+  padding-left: 1.2rem;
+  line-height: 1.9;
+}
+
+#alert-list a {
+  color: #7aa7ff;
+}
+
+.bar.empty {
+  background: #2a2f38;
 }

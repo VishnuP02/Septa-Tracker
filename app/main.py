@@ -4,8 +4,11 @@ Flask app entry point.
 Routes:
   GET /                    -> map dashboard (HTML)
   GET /api/trains          -> live train positions (JSON)
-  GET /api/delays/by-line  -> aggregated delay stats (JSON)
-  GET /api/delays/by-hour  -> average delay by hour of day, Philadelphia time (JSON)
+  GET /api/delays/by-line  -> per-line reliability over finished trips (JSON)
+  GET /api/delays/by-hour  -> average finishing delay by hour, Philadelphia time (JSON)
+  GET /api/lines           -> lines seen so far (JSON)
+  GET /api/reliability     -> "should I catch this train?" for line/day_type/hour (JSON)
+  GET /api/alerts          -> alert settings and per-line subscribe topics (JSON)
   GET /api/history         -> how much history has been collected (JSON)
   GET /healthz             -> liveness check for the host
   POST /api/poll           -> trigger one poll+persist cycle (manual testing)
@@ -15,6 +18,9 @@ Environment:
   POLL_INTERVAL_SECONDS     seconds between snapshots (default 300)
   RETENTION_DAYS            days of history to keep (default 30)
   DATABASE_PATH             SQLite file location (use a persistent volume)
+  ALERTS_ENABLED=true       send push alerts through ntfy (needs NTFY_TOPIC_PREFIX)
+  NTFY_TOPIC_PREFIX         hard-to-guess prefix for alert topics
+  ALERT_THRESHOLD_MINUTES   delay that triggers an alert (default 15)
 """
 
 from __future__ import annotations
@@ -23,14 +29,17 @@ import logging
 import os
 from dataclasses import asdict
 
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
 
+from app.alerts import alert_config_from_env, topics
 from app.delay_tracker import (
-    delay_stats_by_hour,
-    delay_stats_by_line,
     history_summary,
     init_db,
+    list_lines,
     record_snapshot,
+    reliability,
+    trip_stats_by_hour,
+    trip_stats_by_line,
 )
 from app.poller import start_poller
 from app.septa_client import SeptaApiError, fetch_train_positions
@@ -47,6 +56,7 @@ def create_app() -> Flask:
         start_poller(
             interval_seconds=int(os.environ.get("POLL_INTERVAL_SECONDS", "300")),
             retention_days=int(os.environ.get("RETENTION_DAYS", "30")),
+            alert_config=alert_config_from_env(),
         )
 
     @app.route("/healthz")
@@ -77,12 +87,43 @@ def create_app() -> Flask:
 
     @app.route("/api/delays/by-line")
     def api_delays_by_line():
-        stats = delay_stats_by_line()
-        return jsonify([asdict(s) for s in stats])
+        return jsonify([asdict(s) for s in trip_stats_by_line()])
 
     @app.route("/api/delays/by-hour")
     def api_delays_by_hour():
-        return jsonify([asdict(s) for s in delay_stats_by_hour()])
+        return jsonify([asdict(s) for s in trip_stats_by_hour()])
+
+    @app.route("/api/lines")
+    def api_lines():
+        return jsonify(list_lines())
+
+    @app.route("/api/reliability")
+    def api_reliability():
+        line = request.args.get("line", "").strip()
+        day_type = request.args.get("day_type", "")
+        if not line:
+            return jsonify({"error": "line is required"}), 400
+        try:
+            hour = int(request.args.get("hour", ""))
+        except ValueError:
+            return jsonify({"error": "hour must be a number from 0 to 23"}), 400
+        try:
+            return jsonify(asdict(reliability(line, day_type, hour)))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.route("/api/alerts")
+    def api_alerts():
+        config = alert_config_from_env()
+        if config is None:
+            return jsonify({"enabled": False, "topics": []})
+        return jsonify(
+            {
+                "enabled": True,
+                "threshold_minutes": config.threshold_minutes,
+                "topics": topics(config),
+            }
+        )
 
     @app.route("/api/history")
     def api_history():

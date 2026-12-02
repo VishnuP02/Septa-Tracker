@@ -107,56 +107,78 @@ refresh();
 setInterval(refresh, REFRESH_INTERVAL_MS);
 
 
-// ---- Delay history view -------------------------------------------------
+// ---- Tabs ---------------------------------------------------------------
 
-const liveEl = document.getElementById("live");
-const historyEl = document.getElementById("history");
-const tabLive = document.getElementById("tab-live");
-const tabHistory = document.getElementById("tab-history");
+const VIEWS = {
+  live: { el: document.getElementById("live"), tab: document.getElementById("tab-live") },
+  history: { el: document.getElementById("history"), tab: document.getElementById("tab-history"), load: loadHistory },
+  plan: { el: document.getElementById("plan"), tab: document.getElementById("tab-plan"), load: loadPlan },
+  alerts: { el: document.getElementById("alerts"), tab: document.getElementById("tab-alerts"), load: loadAlerts },
+};
 
 function showTab(name) {
-  const history = name === "history";
-  liveEl.hidden = history;
-  historyEl.hidden = !history;
-  tabLive.classList.toggle("active", !history);
-  tabHistory.classList.toggle("active", history);
-  if (history) {
-    loadHistory();
-  } else {
-    map.invalidateSize();
-  }
+  Object.entries(VIEWS).forEach(([key, view]) => {
+    view.el.hidden = key !== name;
+    view.tab.classList.toggle("active", key === name);
+  });
+  if (VIEWS[name].load) VIEWS[name].load();
+  if (name === "live") map.invalidateSize();
 }
 
-tabLive.addEventListener("click", () => showTab("live"));
-tabHistory.addEventListener("click", () => showTab("history"));
+Object.entries(VIEWS).forEach(([key, view]) =>
+  view.tab.addEventListener("click", () => showTab(key))
+);
 
 function hourLabel(hour) {
-  const suffix = hour < 12 ? "a" : "p";
-  return `${hour % 12 === 0 ? 12 : hour % 12}${suffix}`;
+  const suffix = hour < 12 ? "AM" : "PM";
+  return `${hour % 12 === 0 ? 12 : hour % 12} ${suffix}`;
 }
+
+function percent(fraction) {
+  return `${Math.round(fraction * 100)}%`;
+}
+
+async function getJson(url) {
+  const res = await fetch(url);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+// ---- Delay history view -------------------------------------------------
 
 function renderHourChart(hours) {
   const chart = document.getElementById("hour-chart");
   chart.innerHTML = "";
-  const max = Math.max(1, ...hours.map((h) => h.average_late_minutes));
+  const byHour = new Map(hours.map((h) => [h.hour, h]));
+  const max = Math.max(1, ...hours.map((h) => h.average_final_delay));
 
-  hours.forEach((h) => {
+  // Always draw all 24 hours so a gap in the data shows as a gap, not as adjacent hours.
+  for (let hour = 0; hour < 24; hour += 1) {
+    const h = byHour.get(hour);
     const col = document.createElement("div");
     col.className = "bar-col";
-    col.title = `${hourLabel(h.hour)}: ${h.average_late_minutes} min average, ` +
-      `${Math.round(h.on_time_rate * 100)}% on time (${h.sample_count} readings)`;
 
     const bar = document.createElement("div");
     bar.className = "bar";
-    bar.style.height = `${Math.max(2, (h.average_late_minutes / max) * 100)}%`;
+    if (h) {
+      col.title =
+        `${hourLabel(hour)}: ${h.average_final_delay} min average, ` +
+        `${percent(h.on_time_rate)} on time (${h.trip_count} trips)`;
+      bar.style.height = `${Math.max(2, (h.average_final_delay / max) * 100)}%`;
+    } else {
+      col.title = `${hourLabel(hour)}: no trips recorded yet`;
+      bar.classList.add("empty");
+      bar.style.height = "2px";
+    }
 
     const label = document.createElement("span");
-    label.textContent = hourLabel(h.hour);
+    label.textContent = hourLabel(hour).replace(" ", "").toLowerCase();
 
     col.appendChild(bar);
     col.appendChild(label);
     chart.appendChild(col);
-  });
+  }
 }
 
 function renderLineTable(lines) {
@@ -166,10 +188,11 @@ function renderLineTable(lines) {
     const row = document.createElement("tr");
     [
       l.line,
-      l.sample_count,
-      `${l.average_late_minutes} min`,
-      `${l.max_late_minutes} min`,
-      `${Math.round(l.on_time_rate * 100)}%`,
+      l.trip_count,
+      `${l.average_final_delay} min`,
+      `${l.worst_delay} min`,
+      percent(l.on_time_rate),
+      percent(l.severe_rate),
     ].forEach((value) => {
       const cell = document.createElement("td");
       cell.textContent = value;
@@ -183,22 +206,130 @@ async function loadHistory() {
   const summary = document.getElementById("history-summary");
   try {
     const [hist, hours, lines] = await Promise.all([
-      fetch("/api/history").then((r) => r.json()),
-      fetch("/api/delays/by-hour").then((r) => r.json()),
-      fetch("/api/delays/by-line").then((r) => r.json()),
+      getJson("/api/history"),
+      getJson("/api/delays/by-hour"),
+      getJson("/api/delays/by-line"),
     ]);
 
-    if (hist.sample_count === 0) {
+    if (hist.reading_count === 0) {
       summary.textContent =
         "No history yet. Readings are recorded every few minutes, so check back shortly.";
     } else {
       const since = new Date(hist.first_captured_at).toLocaleString();
       summary.textContent =
-        `${hist.sample_count.toLocaleString()} train readings collected since ${since}.`;
+        `${hist.trip_count.toLocaleString()} trips tracked from ` +
+        `${hist.reading_count.toLocaleString()} readings since ${since}.`;
     }
     renderHourChart(hours);
     renderLineTable(lines);
   } catch (err) {
     summary.textContent = `Could not load history: ${err.message}`;
+  }
+}
+
+// ---- Trip planner -------------------------------------------------------
+
+const planLine = document.getElementById("plan-line");
+const planHour = document.getElementById("plan-hour");
+const planResult = document.getElementById("plan-result");
+
+for (let h = 0; h < 24; h += 1) {
+  const option = document.createElement("option");
+  option.value = h;
+  option.textContent = hourLabel(h);
+  if (h === 8) option.selected = true;
+  planHour.appendChild(option);
+}
+
+async function loadPlan() {
+  try {
+    const lines = await getJson("/api/lines");
+    const previous = planLine.value;
+    planLine.innerHTML = "";
+    lines.forEach((line) => {
+      const option = document.createElement("option");
+      option.value = line;
+      option.textContent = line;
+      planLine.appendChild(option);
+    });
+    if (lines.includes(previous)) planLine.value = previous;
+    if (lines.length === 0) {
+      planResult.textContent = "No lines tracked yet. Check back after the tracker has run for a while.";
+    }
+  } catch (err) {
+    planResult.textContent = `Could not load lines: ${err.message}`;
+  }
+}
+
+function describePlan(r) {
+  const when = `${r.day_type === "weekday" ? "weekday" : "weekend"} trips on the ${r.line} line starting around ${hourLabel(r.hour)}`;
+
+  if (!r.enough_data) {
+    return `Not enough data yet for ${when}: ${r.trip_count} trips so far, and at least 10 are needed. Check back in a few days.`;
+  }
+  return (
+    `Across ${r.trip_count} ${when} since ${r.first_trip_date}, ` +
+    `${percent(r.late_rate)} finished 6 or more minutes late ` +
+    `and ${percent(r.severe_rate)} finished 15 or more minutes late. ` +
+    `4 in 5 trips were no more than ${r.plan_for_minutes} minutes late, so allow about that much slack.`
+  );
+}
+
+document.getElementById("plan-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  planResult.textContent = "Checking…";
+  const params = new URLSearchParams({
+    line: planLine.value,
+    day_type: document.getElementById("plan-day").value,
+    hour: planHour.value,
+  });
+  try {
+    planResult.textContent = describePlan(await getJson(`/api/reliability?${params}`));
+  } catch (err) {
+    planResult.textContent = `Could not check: ${err.message}`;
+  }
+});
+
+// ---- Alerts -------------------------------------------------------------
+
+async function loadAlerts() {
+  const body = document.getElementById("alerts-body");
+  body.innerHTML = "";
+  try {
+    const data = await getJson("/api/alerts");
+
+    if (!data.enabled) {
+      body.textContent = "Alerts are not turned on for this server.";
+      return;
+    }
+
+    const intro = document.createElement("p");
+    intro.className = "hint";
+    intro.textContent =
+      `Get a notification the first time a train passes ${data.threshold_minutes} minutes late. ` +
+      "Install the free ntfy app, then subscribe to your line's topic below. " +
+      "No account or email is needed, and topics are public, so don't treat them as private.";
+    body.appendChild(intro);
+
+    if (data.topics.length === 0) {
+      body.appendChild(document.createTextNode("No lines tracked yet."));
+      return;
+    }
+
+    const list = document.createElement("ul");
+    list.id = "alert-list";
+    data.topics.forEach((t) => {
+      const item = document.createElement("li");
+      const link = document.createElement("a");
+      link.href = t.subscribe_url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = t.topic;
+      item.append(`${t.line}: `, link);
+      list.appendChild(item);
+    });
+    body.appendChild(list);
+  } catch (err) {
+    body.textContent = `Could not load alerts: ${err.message}`;
   }
 }
